@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Typewriter Simulator — POC</title>
+
+<!-- MediaPipe (classic UMD builds, NOT the ESM tasks-vision package) -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+<style>
+  /* ===================================================================
+     RESET / GLOBAL
+     =================================================================== */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2b2620;
+  }
+
+  /* ===================================================================
+     #app — fullscreen paper surface
+     =================================================================== */
+  #app {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    cursor: text;
+    /* Warm paper: layered radial vignette + faint fiber texture */
+    background-color: #efe7d4;
+    background-image:
+      radial-gradient(ellipse at 50% 30%, rgba(255,251,240,0.9) 0%, rgba(233,222,197,0.6) 55%, rgba(206,191,158,0.55) 100%),
+      repeating-linear-gradient(0deg, rgba(120,100,70,0.018) 0px, rgba(120,100,70,0.018) 1px, transparent 1px, transparent 3px),
+      repeating-linear-gradient(90deg, rgba(120,100,70,0.012) 0px, rgba(120,100,70,0.012) 1px, transparent 1px, transparent 4px);
+    color: #2c2317;
+    /* Font props are set from CONFIG in JS, but seed a sane default here */
+    font-family: 'Courier New', ui-monospace, monospace;
+    user-select: none;
+  }
+
+  /* Soft inner shadow to feel like a sheet on a platen */
+  #app::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    box-shadow: inset 0 0 140px rgba(70,55,30,0.28);
+    z-index: 5;
+  }
+
+  /* ===================================================================
+     #history — committed lines, bottom-anchored stack
+     =================================================================== */
+  #history {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 58%;                /* sits just above the active writing line */
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;  /* bottom-anchored: newest line at the bottom */
+    align-items: flex-start;
+    overflow: hidden;           /* old lines clip off the top */
+    max-height: 42vh;
+    padding-left: 4vw;
+    opacity: 0.82;
+    z-index: 10;
+  }
+  #history .line {
+    white-space: nowrap;
+    line-height: var(--line-h, 44px);
+    color: #3a2f1f;
+  }
+
+  /* ===================================================================
+     CARRIAGE — the active writing line
+     =================================================================== */
+  #carriageWrap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 48%;
+    height: var(--line-h, 44px);
+    overflow: visible;
+    z-index: 20;
+  }
+  #carriage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    white-space: nowrap;
+    will-change: transform;     /* hint GPU compositing */
+    transform: translateX(0px); /* JS keeps this in sync */
+  }
+  #activeText {
+    display: inline-block;
+    white-space: nowrap;
+    line-height: var(--line-h, 44px);
+    vertical-align: top;
+  }
+
+  /* The strike-point ribbon guide line (subtle baseline under the caret row) */
+  #guideLine {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(48% + var(--line-h, 44px) - 6px);
+    height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(90,70,40,0.18) 20%, rgba(90,70,40,0.18) 80%, transparent);
+    z-index: 18;
+    pointer-events: none;
+  }
+
+  /* ===================================================================
+     #caret — fixed blinking strike point at screen x = GUIDE_X
+     =================================================================== */
+  #caret {
+    position: absolute;
+    top: 48%;
+    width: 3px;
+    height: var(--line-h, 44px);
+    background: #c0392b;        /* ribbon-red strike point */
+    box-shadow: 0 0 6px rgba(192,57,43,0.5);
+    z-index: 30;
+    animation: caretBlink 1.06s steps(1, end) infinite;
+    pointer-events: none;
+  }
+  @keyframes caretBlink {
+    0%, 50%   { opacity: 1; }
+    50.01%, 100% { opacity: 0; }
+  }
+
+  /* ===================================================================
+     #bell — overflow indicator
+     =================================================================== */
+  #bell {
+    position: absolute;
+    top: 26px;
+    right: 28px;
+    font-size: 30px;
+    line-height: 1;
+    z-index: 40;
+    opacity: 0.22;
+    filter: grayscale(1);
+    transition: opacity 160ms ease, transform 160ms ease, filter 160ms ease, text-shadow 160ms ease;
+    user-select: none;
+  }
+  /* Bell lights when OVERFLOW (driven by app[data-state]) */
+  #app[data-state="OVERFLOW"] #bell {
+    opacity: 1;
+    filter: grayscale(0);
+    transform: scale(1.12);
+    text-shadow: 0 0 18px rgba(255,196,80,0.95), 0 0 6px rgba(255,170,40,0.9);
+    animation: bellWiggle 0.9s ease-in-out infinite;
+  }
+  @keyframes bellWiggle {
+    0%, 100% { transform: scale(1.12) rotate(0deg); }
+    25%      { transform: scale(1.12) rotate(-9deg); }
+    75%      { transform: scale(1.12) rotate(9deg); }
+  }
+
+  /* "Wave to return" hint, shown in OVERFLOW */
+  #overflowHint {
+    position: absolute;
+    top: 30px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    font-family: 'Courier New', ui-monospace, monospace;
+    font-size: 14px;
+    letter-spacing: 0.06em;
+    color: #8a3b2e;
+    background: rgba(255,244,224,0.85);
+    border: 1px solid rgba(138,59,46,0.35);
+    border-radius: 999px;
+    padding: 6px 16px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms ease, transform 200ms ease;
+    z-index: 41;
+  }
+  #app[data-state="OVERFLOW"] #overflowHint {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* ===================================================================
+     #edgeTint — fullscreen overlay, tinted in OVERFLOW
+     =================================================================== */
+  #edgeTint {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 35;
+    opacity: 0;
+    transition: opacity 220ms ease;
+    /* warm-red edge vignette */
+    background: radial-gradient(ellipse at 50% 50%, transparent 52%, rgba(176,52,38,0.16) 84%, rgba(176,52,38,0.32) 100%);
+  }
+  #app[data-state="OVERFLOW"] #edgeTint { opacity: 1; }
+
+  /* Hard red flash when a blocked key is pressed past the edge */
+  #edgeTint.flash {
+    opacity: 1 !important;
+    background: radial-gradient(ellipse at 50% 50%, transparent 30%, rgba(220,40,30,0.5) 100%);
+    transition: opacity 60ms ease;
+  }
+
+  /* ===================================================================
+     Carriage shake (blocked keystroke feedback)
+     We animate around the live translateX via the --cx CSS var so the shake
+     nudges the carriage instead of resetting its position. See shakeCarriage().
+     =================================================================== */
+  #carriage.shake {
+    animation: shakeKeyframes var(--shake-ms, 120ms) ease-in-out;
+  }
+  @keyframes shakeKeyframes {
+    0%   { filter: none; }
+    15%  { transform: translateX(calc(var(--cx, 0px) + 5px)); }
+    30%  { transform: translateX(calc(var(--cx, 0px) - 4px)); }
+    45%  { transform: translateX(calc(var(--cx, 0px) + 3px)); }
+    60%  { transform: translateX(calc(var(--cx, 0px) - 2px)); }
+    100% { transform: translateX(var(--cx, 0px)); }
+  }
+
+  /* ===================================================================
+     #camStatus — status dot
+     =================================================================== */
+  #camStatus {
+    position: absolute;
+    left: 18px;
+    bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: 'Courier New', ui-monospace, monospace;
+    font-size: 12px;
+    color: #6b5a40;
+    z-index: 45;
+    user-select: none;
+  }
+  #camStatus .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #b8a888;
+    box-shadow: 0 0 0 0 rgba(0,0,0,0);
+    transition: background 200ms ease, box-shadow 200ms ease;
+  }
+  #camStatus[data-cam="loading"] .dot { background: #d8a13a; box-shadow: 0 0 8px rgba(216,161,58,0.8); animation: pulse 1.2s ease-in-out infinite; }
+  #camStatus[data-cam="ready"]   .dot { background: #4aa564; box-shadow: 0 0 8px rgba(74,165,100,0.8); }
+  #camStatus[data-cam="denied"]  .dot { background: #c0392b; box-shadow: 0 0 8px rgba(192,57,43,0.8); }
+  #camStatus[data-cam="off"]     .dot { background: #9a8d72; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+
+  /* ===================================================================
+     video#preview — mirrored corner preview
+     =================================================================== */
+  video#preview {
+    position: absolute;
+    right: 18px;
+    bottom: 16px;
+    width: 180px;
+    height: 135px;
+    object-fit: cover;
+    border-radius: 10px;
+    border: 2px solid rgba(120,95,55,0.5);
+    box-shadow: 0 6px 20px rgba(40,30,12,0.35);
+    transform: scaleX(-1);     /* mirror preview only (does NOT affect landmark coords) */
+    background: #111;
+    z-index: 44;
+    opacity: 0.92;
+  }
+  video#preview.hidden { display: none; }
+
+  /* ===================================================================
+     #banner — non-blocking notice (camera unavailable, etc.)
+     =================================================================== */
+  #banner {
+    position: absolute;
+    left: 50%;
+    bottom: 60px;
+    transform: translateX(-50%) translateY(20px);
+    background: rgba(58,40,22,0.92);
+    color: #f3e7cf;
+    font-family: 'Courier New', ui-monospace, monospace;
+    font-size: 13px;
+    padding: 10px 18px;
+    border-radius: 8px;
+    border: 1px solid rgba(220,190,140,0.3);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 300ms ease, transform 300ms ease;
+    z-index: 60;
+    max-width: 80vw;
+    text-align: center;
+  }
+  #banner.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* ===================================================================
+     #hud — debug readout
+     =================================================================== */
+  #hud {
+    position: absolute;
+    left: 18px;
+    top: 16px;
+    font-family: 'Courier New', ui-monospace, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #6b5a40;
+    background: rgba(255,250,238,0.55);
+    border: 1px solid rgba(120,95,55,0.18);
+    border-radius: 6px;
+    padding: 7px 10px;
+    z-index: 50;
+    white-space: pre;
+    pointer-events: none;
+  }
+  #hud.hidden { display: none; }
+
+  /* Hidden measuring span for CHAR_WIDTH */
+  #measure {
+    position: absolute;
+    visibility: hidden;
+    white-space: pre;
+    left: -9999px;
+    top: -9999px;
+  }
+</style>
+</head>
+<body>
+
+<div id="app" data-state="NEUTRAL" tabindex="0">
+
+  <!-- Committed lines -->
+  <div id="history"></div>
+
+  <!-- Subtle baseline guide -->
+  <div id="guideLine"></div>
+
+  <!-- Active writing line. translateX is applied to #carriage. -->
+  <div id="carriageWrap">
+    <div id="carriage"><span id="activeText"></span></div>
+  </div>
+
+  <!-- Fixed blinking strike point -->
+  <div id="caret"></div>
+
+  <!-- Overflow cues -->
+  <div id="bell">&#128276;</div>
+  <div id="overflowHint">&#10094; wave to return &#10095;</div>
+  <div id="edgeTint"></div>
+
+  <!-- Camera status + preview -->
+  <div id="camStatus" data-cam="off"><span class="dot"></span><span class="label">camera off</span></div>
+  <video id="preview" autoplay playsinline muted class="hidden"></video>
+
+  <!-- Notices + debug -->
+  <div id="banner"></div>
+  <div id="hud"></div>
+
+  <!-- Hidden measurer -->
+  <span id="measure"></span>
+</div>
+
+<script>
+"use strict";
+/* =====================================================================
+   TYPEWRITER SIMULATOR — POC
+   Single-file: HTML + CSS + JS. MediaPipe loaded via CDN above.
+
+   Core loop being validated:
+     type -> carriage shifts left -> overflow -> WAVE -> ding -> snap back
+
+   Sections:
+     1. CONFIG          — every feel-affecting knob
+     2. DOM refs
+     3. Layout math     — CHAR_WIDTH measure, GUIDE_X, translateX
+     4. State machine
+     5. Audio           — Web Audio synthesis
+     6. Typing / overflow / blocking
+     7. Carriage return
+     8. MediaPipe + wave detection
+     9. Boot
+   ===================================================================== */
+
+/* =====================================================================
+   1. CONFIG  — tune everything here
+   ===================================================================== */
+const CONFIG = {
+  // ---- Layout / carriage ----
+  FONT_FAMILY: "'Courier New', ui-monospace, monospace",
+  FONT_SIZE_PX: 32,
+  LINE_HEIGHT_PX: 44,
+  CHAR_WIDTH_OVERRIDE: null,    // px per glyph; null => measure at init
+  GUIDE_X_FRACTION: 0.60,       // fixed strike point x = fraction * innerWidth
+  OVERFLOW_WIDTH_FRACTION: 0.80,// line width that triggers OVERFLOW
+  PREWARN_COLS: 5,              // (reserved) columns before overflow to hint
+
+  // ---- Animation / timing ----
+  TYPE_SHIFT_MS: 0,             // per-keystroke carriage shift duration (0 = instant)
+  RETURN_ANIM_MS: 450,          // carriage snap-back duration
+  RETURN_EASING: "cubic-bezier(0.22,1,0.36,1)",
+  RETURN_START_DELAY_MS: 80,    // pause after ding before the sweep begins
+  SHAKE_MS: 120,                // blocked-key shake duration
+
+  // ---- Wave detection ----
+  WAVE_WINDOW_MS: 400,          // sliding sample window
+  WAVE_X_FRACTION: 0.30,        // min horizontal travel (fraction of frame width)
+  WAVE_COOLDOWN_MS: 1500,       // lockout after a trigger (one wave = one return)
+  WAVE_MIN_SAMPLES: 3,          // min samples in window before judging
+  WAVE_DIRECTION: "any",        // 'any' | 'ltr' | 'rtl'
+  PALM_LANDMARKS: [0, 5, 9, 13, 17], // averaged for a stable palm-center x
+  MIRROR_X: true,               // mirror landmark x (selfie-view feels natural)
+
+  // ---- MediaPipe / camera ----
+  MODEL_COMPLEXITY: 0,          // 0 = fastest / lowest latency
+  MIN_DET_CONF: 0.5,
+  MIN_TRK_CONF: 0.5,
+  CAM_WIDTH: 640,
+  CAM_HEIGHT: 480,
+
+  // ---- Audio ----
+  MASTER_VOLUME: 0.5,
+  DING_FREQ: 1180,              // carriage-return bell fundamental (Hz)
+  DING_DECAY: 0.6,              // bell decay (s)
+  CLACK_GAIN: 0.5,              // keystroke clack level
+  BLOCK_FREQ: 120,             // blocked-key dull thunk (Hz)
+
+  // ---- Flags / dev ----
+  USE_WEBCAM: true,             // false => skip MediaPipe entirely, Enter only
+  ENTER_RETURN_ENABLED: true,   // Enter triggers carriage return (stand-in / fallback)
+  SHOW_CAMERA_PREVIEW: true,    // mirrored corner preview
+  DEBUG_HUD: true               // live state / caretCol / wave displacement
+};
+
+/* =====================================================================
+   2. DOM refs
+   ===================================================================== */
+const app          = document.getElementById("app");
+const historyEl     = document.getElementById("history");
+const carriageWrap  = document.getElementById("carriageWrap");
+const carriage      = document.getElementById("carriage");
+const activeText    = document.getElementById("activeText");
+const caret         = document.getElementById("caret");
+const bell          = document.getElementById("bell");
+const edgeTint      = document.getElementById("edgeTint");
+const camStatus     = document.getElementById("camStatus");
+const camStatusLbl  = camStatus.querySelector(".label");
+const preview       = document.getElementById("preview");
+const banner        = document.getElementById("banner");
+const hud           = document.getElementById("hud");
+const measure       = document.getElementById("measure");
+
+/* =====================================================================
+   3. Layout math
+   ===================================================================== */
+let CHAR_WIDTH = 19;           // px per glyph (overwritten by measureCharWidth)
+let GUIDE_X = 0;               // fixed caret screen x
+let overflowThreshold = 0;     // line width (px) that triggers OVERFLOW
+let caretCol = 0;              // chars on the current active line
+let returning = false;         // true while the snap-back transition runs
+
+// Apply CONFIG-driven font + line-height to the writing surface.
+function applyTypography() {
+  app.style.fontFamily = CONFIG.FONT_FAMILY;
+  app.style.fontSize = CONFIG.FONT_SIZE_PX + "px";
+  // Expose line-height to CSS so carriage/history/caret share it.
+  document.documentElement.style.setProperty("--line-h", CONFIG.LINE_HEIGHT_PX + "px");
+  document.documentElement.style.setProperty("--shake-ms", CONFIG.SHAKE_MS + "ms");
+  caret.style.height = CONFIG.LINE_HEIGHT_PX + "px";
+}
+
+// Measure CHAR_WIDTH by laying down 50 "M" chars in an identically-styled span.
+function measureCharWidth() {
+  if (CONFIG.CHAR_WIDTH_OVERRIDE != null) {
+    CHAR_WIDTH = CONFIG.CHAR_WIDTH_OVERRIDE;
+    return;
+  }
+  measure.style.fontFamily = CONFIG.FONT_FAMILY;
+  measure.style.fontSize = CONFIG.FONT_SIZE_PX + "px";
+  measure.style.lineHeight = CONFIG.LINE_HEIGHT_PX + "px";
+  measure.textContent = "M".repeat(50);
+  CHAR_WIDTH = measure.offsetWidth / 50;
+  if (!CHAR_WIDTH || !isFinite(CHAR_WIDTH)) CHAR_WIDTH = 19; // safety fallback
+}
+
+// Recompute GUIDE_X + overflow threshold (called at init and on resize).
+function computeLayout() {
+  GUIDE_X = CONFIG.GUIDE_X_FRACTION * window.innerWidth;
+  overflowThreshold = CONFIG.OVERFLOW_WIDTH_FRACTION * window.innerWidth;
+  // Pin the fixed caret at GUIDE_X.
+  caret.style.left = GUIDE_X + "px";
+  applyCarriageTransform();
+}
+
+// Right edge of activeText must sit under the fixed caret at GUIDE_X.
+//   translateX = GUIDE_X - caretCol * CHAR_WIDTH
+function carriageXFor(col) {
+  return GUIDE_X - col * CHAR_WIDTH;
+}
+
+// Apply the translateX for the current caretCol, and keep --cx in sync so the
+// shake keyframes nudge *around* the real position instead of resetting it.
+function applyCarriageTransform() {
+  const x = carriageXFor(caretCol);
+  carriage.style.setProperty("--cx", x + "px");
+  carriage.style.transform = "translateX(" + x + "px)";
+}
+
+/* =====================================================================
+   4. State machine
+   ===================================================================== */
+const State = {
+  NEUTRAL:   "NEUTRAL",
+  TYPING:    "TYPING",
+  OVERFLOW:  "OVERFLOW",
+  RETURNING: "RETURNING"
+};
+let state = State.NEUTRAL;
+
+function setState(next) {
+  state = next;
+  app.dataset.state = next;     // CSS drives bell + edge tint
+  updateHud();
+}
+
+/* =====================================================================
+   5. Audio  — Web Audio synthesis (no asset files)
+   ===================================================================== */
+let audioCtx = null;
+let masterGain = null;
+
+// Create/resume the single shared AudioContext inside a user gesture.
+function ensureAudio() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = CONFIG.MASTER_VOLUME;
+    masterGain.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+}
+
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// Keystroke clack: short bandpassed noise burst + faint triangle click.
+function playClack() {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime;
+  const dur = rand(0.018, 0.030);
+
+  // --- noise burst through a bandpass ---
+  const n = Math.floor(audioCtx.sampleRate * dur);
+  const buf = audioCtx.createBuffer(1, n, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) data[i] = Math.random() * 2 - 1;
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+
+  const bp = audioCtx.createBiquadFilter();
+  bp.type = "bandpass";
+  bp.frequency.value = rand(1500, 2500);
+  bp.Q.value = rand(0.7, 1.2);
+
+  const g = audioCtx.createGain();
+  const lvl = CONFIG.CLACK_GAIN * rand(0.85, 1.0);
+  g.gain.setValueAtTime(lvl, t0);
+  g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+
+  src.connect(bp).connect(g).connect(masterGain);
+  src.start(t0);
+  src.stop(t0 + dur + 0.01);
+
+  // --- short tonal click layered on top ---
+  const osc = audioCtx.createOscillator();
+  osc.type = "triangle";
+  osc.frequency.value = rand(1150, 1300);
+  const og = audioCtx.createGain();
+  og.gain.setValueAtTime(lvl * 0.5, t0);
+  og.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.020);
+  osc.connect(og).connect(masterGain);
+  osc.start(t0);
+  osc.stop(t0 + 0.03);
+}
+
+// Carriage-return bell: sine fundamental + faint inharmonic partial (~2.7x).
+function playDing() {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime;
+  const decay = CONFIG.DING_DECAY;
+
+  const o1 = audioCtx.createOscillator();
+  o1.type = "sine";
+  o1.frequency.value = CONFIG.DING_FREQ;
+  const g1 = audioCtx.createGain();
+  g1.gain.setValueAtTime(0.0001, t0);
+  g1.gain.exponentialRampToValueAtTime(0.9, t0 + 0.004); // fast attack
+  g1.gain.exponentialRampToValueAtTime(0.0006, t0 + decay);
+  o1.connect(g1).connect(masterGain);
+  o1.start(t0);
+  o1.stop(t0 + decay + 0.05);
+
+  // inharmonic metallic partial
+  const o2 = audioCtx.createOscillator();
+  o2.type = "sine";
+  o2.frequency.value = CONFIG.DING_FREQ * 2.7;
+  const g2 = audioCtx.createGain();
+  g2.gain.setValueAtTime(0.0001, t0);
+  g2.gain.exponentialRampToValueAtTime(0.28, t0 + 0.004);
+  g2.gain.exponentialRampToValueAtTime(0.0004, t0 + decay * 0.7);
+  o2.connect(g2).connect(masterGain);
+  o2.start(t0);
+  o2.stop(t0 + decay + 0.05);
+}
+
+// Blocked-key dull thunk: low sine, fast decay.
+function playBlock() {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime;
+  const o = audioCtx.createOscillator();
+  o.type = "sine";
+  o.frequency.setValueAtTime(CONFIG.BLOCK_FREQ, t0);
+  o.frequency.exponentialRampToValueAtTime(CONFIG.BLOCK_FREQ * 0.7, t0 + 0.12);
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(0.6, t0 + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0006, t0 + 0.14);
+  o.connect(g).connect(masterGain);
+  o.start(t0);
+  o.stop(t0 + 0.16);
+}
+
+/* =====================================================================
+   6. Typing / overflow / blocking
+   ===================================================================== */
+
+// A printable key = single-char e.key, no Ctrl/Meta/Alt held (let shortcuts pass).
+function isPrintable(e) {
+  return e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+}
+
+// Append one char to the active line, advance caret, shift carriage, clack.
+function handleType(ch) {
+  activeText.textContent += ch;
+  caretCol++;
+  applyCarriageTransform();
+  playClack();
+  setState(State.TYPING);
+  checkOverflow();
+}
+
+// Enter OVERFLOW once the line's right edge reaches the threshold.
+function checkOverflow() {
+  if (state === State.OVERFLOW || state === State.RETURNING) return;
+  if (caretCol * CHAR_WIDTH >= overflowThreshold) {
+    setState(State.OVERFLOW);
+    waveBuffer = [];            // clear wave samples on entering OVERFLOW
+  }
+}
+
+// Blocked-key feedback: shake the carriage + flash the edge.
+function shakeCarriage() {
+  carriage.classList.remove("shake");
+  // force reflow so the animation restarts even on consecutive blocks
+  void carriage.offsetWidth;
+  carriage.classList.add("shake");
+  setTimeout(() => carriage.classList.remove("shake"), CONFIG.SHAKE_MS + 20);
+
+  edgeTint.classList.add("flash");
+  setTimeout(() => edgeTint.classList.remove("flash"), 90);
+}
+
+/* =====================================================================
+   7. Carriage return
+   ===================================================================== */
+
+// Commit the active line into #history and reset to a fresh empty line.
+function commitLine() {
+  const text = activeText.textContent;
+  if (text.length > 0) {
+    const div = document.createElement("div");
+    div.className = "line";
+    div.textContent = text;
+    historyEl.appendChild(div);
+  }
+  activeText.textContent = "";
+  caretCol = 0;
+  // Remove the transition so subsequent typing snaps instantly.
+  carriage.style.transition = "none";
+  applyCarriageTransform();
+}
+
+// wave OR Enter -> RETURNING -> doCarriageReturn()
+let returnTimer = null;
+function doCarriageReturn() {
+  if (state === State.RETURNING) return;  // ignore re-entry
+  setState(State.RETURNING);
+  returning = true;
+
+  // 1. ding
+  playDing();
+
+  // 2. after a short delay, enable the transition and sweep to col 0.
+  clearTimeout(returnTimer);
+  returnTimer = setTimeout(() => {
+    carriage.style.transition =
+      "transform " + CONFIG.RETURN_ANIM_MS + "ms " + CONFIG.RETURN_EASING;
+    // Sweep the whole line to the right back to the col=0 home position.
+    const homeX = carriageXFor(0);
+    carriage.style.setProperty("--cx", homeX + "px");
+    carriage.style.transform = "translateX(" + homeX + "px)";
+  }, CONFIG.RETURN_START_DELAY_MS);
+
+  // 3. finish on transitionend, with a timeout fallback.
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    carriage.removeEventListener("transitionend", onEnd);
+    commitLine();               // also strips the transition
+    returning = false;
+    // drop bell/tint by leaving OVERFLOW
+    setState(State.NEUTRAL);
+  };
+  const onEnd = (ev) => {
+    if (ev.propertyName === "transform") finish();
+  };
+  carriage.addEventListener("transitionend", onEnd);
+  // Fallback: delay + anim + a little slack.
+  setTimeout(finish, CONFIG.RETURN_START_DELAY_MS + CONFIG.RETURN_ANIM_MS + 120);
+}
+
+/* =====================================================================
+   Keyboard input  (global document listener)
+   ===================================================================== */
+document.addEventListener("keydown", (e) => {
+  // First gesture: unlock audio.
+  ensureAudio();
+
+  // RETURNING: ignore everything.
+  if (state === State.RETURNING) {
+    if (e.key === "Enter" || e.key === " ") e.preventDefault();
+    return;
+  }
+
+  // OVERFLOW + printable key => BLOCK (the strike-point can't advance).
+  if (state === State.OVERFLOW && isPrintable(e)) {
+    e.preventDefault();
+    playBlock();
+    shakeCarriage();
+    return;
+  }
+
+  // Enter (stand-in / fallback) => carriage return in TYPING or OVERFLOW.
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (CONFIG.ENTER_RETURN_ENABLED &&
+        (state === State.TYPING || state === State.OVERFLOW || state === State.NEUTRAL)) {
+      doCarriageReturn();
+    }
+    return;
+  }
+
+  // Backspace: ignored (typewriters don't backspace).
+  if (e.key === "Backspace") {
+    e.preventDefault();
+    return;
+  }
+
+  // Printable below threshold => type it.
+  if (isPrintable(e)) {
+    if (e.key === " ") e.preventDefault(); // stop page scroll on Space
+    handleType(e.key);
+  }
+  // everything else (arrows, F-keys, shortcuts) falls through untouched.
+});
+
+/* =====================================================================
+   8. MediaPipe Hands + wave detection
+   ===================================================================== */
+let waveBuffer = [];            // [{t, x}] within WAVE_WINDOW_MS
+let lastWaveTime = 0;
+let hands = null;
+let camera = null;
+
+function setCamStatus(stateName, label) {
+  camStatus.dataset.cam = stateName;
+  camStatusLbl.textContent = label;
+}
+
+function showBanner(msg) {
+  banner.textContent = msg;
+  banner.classList.add("show");
+}
+
+// Palm center x = average of PALM_LANDMARKS, mirror-adjusted.
+function palmCenterX(lm) {
+  let sum = 0;
+  for (const idx of CONFIG.PALM_LANDMARKS) sum += lm[idx].x;
+  const raw = sum / CONFIG.PALM_LANDMARKS.length;
+  return CONFIG.MIRROR_X ? (1 - raw) : raw;
+}
+
+let lastDisplacement = 0;       // for HUD
+let camReadySignalled = false;
+
+function onResults(results) {
+  if (!camReadySignalled) {
+    camReadySignalled = true;
+    setCamStatus("ready", "camera ready");
+  }
+
+  const hasHand = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
+  if (!hasHand) { updateHud(); return; }
+
+  const x = palmCenterX(results.multiHandLandmarks[0]);
+  const now = performance.now();
+
+  // Push sample, drop entries older than the window.
+  waveBuffer.push({ t: now, x });
+  const cutoff = now - CONFIG.WAVE_WINDOW_MS;
+  while (waveBuffer.length && waveBuffer[0].t < cutoff) waveBuffer.shift();
+
+  if (waveBuffer.length < CONFIG.WAVE_MIN_SAMPLES) { updateHud(); return; }
+
+  // displacement is informational outside OVERFLOW too (for HUD tuning).
+  let xmin = Infinity, xmax = -Infinity, tmin = 0, tmax = 0;
+  for (const s of waveBuffer) {
+    if (s.x < xmin) { xmin = s.x; tmin = s.t; }
+    if (s.x > xmax) { xmax = s.x; tmax = s.t; }
+  }
+  lastDisplacement = xmax - xmin;
+  updateHud();
+
+  // ---- gating ----
+  if (state !== State.OVERFLOW) return;                 // false-trigger guard
+  if (now - lastWaveTime < CONFIG.WAVE_COOLDOWN_MS) return; // cooldown
+  if (lastDisplacement < CONFIG.WAVE_X_FRACTION) return; // not enough travel
+
+  // optional direction constraint
+  if (CONFIG.WAVE_DIRECTION !== "any") {
+    const movingLtoR = tmax > tmin;  // peak (max x) happened after trough (min x)
+    const ok = CONFIG.WAVE_DIRECTION === "ltr" ? movingLtoR : !movingLtoR;
+    if (!ok) return;
+  }
+
+  // Valid wave!
+  lastWaveTime = now;
+  waveBuffer = [];
+  doCarriageReturn();             // setState(RETURNING)
+}
+
+// Initialise MediaPipe + camera. Never throws past here; degrades gracefully.
+function initWebcam() {
+  if (!CONFIG.USE_WEBCAM) {
+    setCamStatus("off", "webcam disabled");
+    return;
+  }
+  // Show preview element if requested.
+  if (CONFIG.SHOW_CAMERA_PREVIEW) preview.classList.remove("hidden");
+
+  setCamStatus("loading", "camera loading…");
+
+  // Library sanity check (CDN may have failed).
+  if (typeof Hands === "undefined" || typeof Camera === "undefined") {
+    handleCamFailure("MediaPipe failed to load (offline?)");
+    return;
+  }
+
+  try {
+    hands = new Hands({
+      locateFile: (f) => "https://cdn.jsdelivr.net/npm/@mediapipe/hands/" + f
+    });
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: CONFIG.MODEL_COMPLEXITY,
+      minDetectionConfidence: CONFIG.MIN_DET_CONF,
+      minTrackingConfidence: CONFIG.MIN_TRK_CONF
+    });
+    hands.onResults(onResults);
+
+    camera = new Camera(preview, {
+      onFrame: async () => {
+        try { await hands.send({ image: preview }); } catch (_) { /* per-frame guard */ }
+      },
+      width: CONFIG.CAM_WIDTH,
+      height: CONFIG.CAM_HEIGHT
+    });
+
+    // camera.start() returns a promise that rejects on permission denial.
+    const started = camera.start();
+    if (started && typeof started.catch === "function") {
+      started.catch((err) => handleCamFailure("Camera permission denied"));
+    }
+  } catch (err) {
+    handleCamFailure("Camera init error: " + (err && err.message ? err.message : err));
+  }
+}
+
+// Permission denied / load failure => denied dot, banner, force Enter fallback.
+function handleCamFailure(reason) {
+  setCamStatus("denied", "camera unavailable");
+  preview.classList.add("hidden");
+  CONFIG.ENTER_RETURN_ENABLED = true; // guarantee a way to return
+  showBanner("Camera unavailable — press Enter for carriage return");
+  console.warn("[typewriter] " + reason);
+}
+
+/* =====================================================================
+   HUD
+   ===================================================================== */
+function updateHud() {
+  if (!CONFIG.DEBUG_HUD) { hud.classList.add("hidden"); return; }
+  hud.classList.remove("hidden");
+  const disp = lastDisplacement.toFixed(3);
+  const need = CONFIG.WAVE_X_FRACTION.toFixed(2);
+  hud.textContent =
+    "state:    " + state + "\n" +
+    "caretCol: " + caretCol + "\n" +
+    "lineW/px: " + Math.round(caretCol * CHAR_WIDTH) + " / thr " + Math.round(overflowThreshold) + "\n" +
+    "charW:    " + CHAR_WIDTH.toFixed(2) + "px   guideX " + Math.round(GUIDE_X) + "\n" +
+    "wave dx:  " + disp + " (need " + need + ")  samples " + waveBuffer.length;
+}
+
+/* =====================================================================
+   9. Boot
+   ===================================================================== */
+function boot() {
+  applyTypography();
+  measureCharWidth();
+  computeLayout();
+  setState(State.NEUTRAL);
+  updateHud();
+
+  // Focus the surface so it captures keys immediately; refocus on click.
+  app.focus();
+  app.addEventListener("mousedown", () => app.focus());
+
+  // Recompute layout on resize.
+  window.addEventListener("resize", () => {
+    measureCharWidth();
+    computeLayout();
+    updateHud();
+  });
+
+  // Kick off webcam (non-blocking — typing already works).
+  initWebcam();
+}
+
+// Fonts can change measured width once loaded; remeasure after fonts ready.
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => {
+    measureCharWidth();
+    computeLayout();
+    updateHud();
+  });
+}
+
+window.addEventListener("DOMContentLoaded", boot);
+</script>
+</body>
+</html>
