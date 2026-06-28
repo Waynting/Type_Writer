@@ -90,7 +90,7 @@ Type_Wrter/
 │   └── ui/                   # shadcn 原語（button, slider, card, sheet, alert, switch…）
 └── lib/
     ├── config.ts             # CONFIG 預設 + 型別、State 聯合型別（所有手感參數集中於此）
-    ├── carriage.ts           # carriage/紙張模型：caretCol、translateX、字寬量測、history 提交
+    ├── carriage.ts           # 紙張模型（靜態 A4：行內由左至右、行由上而下堆疊；append/塗銷字、量行寬判超界）。見 docs/architecture.md
     ├── audio.ts              # Web Audio 合成：playClack / playDing / playBlock
     ├── gestures.ts           # HandLandmarker 接入 + 揮手判定演算法，偵測到有效揮手時回呼
     └── engine.ts             # 狀態機控制器：把 carriage + audio + state 串起來，框架無關
@@ -143,6 +143,14 @@ npm run build
 - **RETURNING**：偵測到有效揮手手勢。依序執行：① 播放「叮」鈴聲 → ② carriage 以動畫滑回行首 → ③ 文字游標換到下一行 → ④ 回到 NEUTRAL。
 
 ### Carriage / 紙張模型（實作決策）
+
+> ⚠️ **已過時 — 實作已演化，以 `docs/architecture.md` 為準。**
+> 本節描述的是「橫向 translateX 字車」（游標固定、紙張往左捲）。實際的
+> `lib/carriage.ts` 已改成 **靜態 A4 紙張**：文字在行內由左至右正常排版、
+> 行由上而下堆疊，靠瀏覽器排版讓 CJK 全形字與中英混排自動量對。連帶影響：
+> 換行 `doCarriageReturn()` 是同步的（無橫向歸位動畫）、超界改用「量到的行寬
+> ≥ 右邊界」、`CHAR_WIDTH` 只剩 HUD 參考值、Backspace 是塗銷而非刪除。
+> 完整說明見 `docs/architecture.md`「與 spec 的一處重要分歧：紙張模型」。
 
 - **游標固定在「打擊點」(strike point)，紙張/文字往左捲**。這是真打字機的模型（字錘固定點擊打、字車帶著紙往左走），游標渲染與超界數學都最單純。
 - 等寬字型（`'Courier New', ui-monospace, monospace`），每個字元前進固定 `CHAR_WIDTH` px。

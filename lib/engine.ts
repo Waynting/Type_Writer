@@ -69,9 +69,22 @@ export class TypewriterEngine {
     this.audio.init();
   }
 
-  /** Gate for the wave detector — waves only count in OVERFLOW (spec §4). */
+  /** True while the right-margin bell is ringing and typing is blocked. */
   isOverflow(): boolean {
     return this.state === "OVERFLOW";
+  }
+
+  /**
+   * Gate for the wave detector. In OVERFLOW a wave always returns (the
+   * right-margin bell keeps blocking typing). With WAVE_REQUIRES_OVERFLOW off,
+   * a wave returns the carriage in any non-RETURNING state — letting the writer
+   * break a line on purpose, not only when the line fills. Cooldown + the
+   * travel threshold (lib/gestures.ts) are the misfire guard.
+   */
+  canReturnNow(): boolean {
+    if (this.state === "RETURNING") return false;
+    if (this.config.WAVE_REQUIRES_OVERFLOW) return this.state === "OVERFLOW";
+    return true;
   }
 
   private setState(next: State): void {

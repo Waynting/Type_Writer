@@ -47,6 +47,9 @@ export interface Config {
   PALM_LANDMARKS: number[];
   /** Mirror landmark x (selfie-view feels natural). */
   MIRROR_X: boolean;
+  /** true (legacy): waves only fire in OVERFLOW. false: a wave returns the
+      carriage any time — cooldown + travel threshold guard against misfire. */
+  WAVE_REQUIRES_OVERFLOW: boolean;
 
   // ---- MediaPipe / camera ----
   /** Kept for fidelity; tasks-vision uses a fixed float16 model. */
@@ -94,6 +97,10 @@ export const FONT_OPTIONS: { value: string; label: string }[] = [
     label: "楷體",
     value: "'Kaiti SC', 'KaiTi', 'STKaiti', 'Noto Serif CJK SC', serif",
   },
+  {
+    label: "Times",
+    value: "'Times New Roman', Times, 'Songti SC', 'SimSun', serif",
+  },
 ];
 
 /** Defaults — paper is now a static A4 sheet; Latin stays typewriter-y,
@@ -125,6 +132,7 @@ export const defaultConfig: Config = {
   WAVE_DIRECTION: "any",
   PALM_LANDMARKS: [0, 5, 9, 13, 17],
   MIRROR_X: true,
+  WAVE_REQUIRES_OVERFLOW: true,
 
   // ---- MediaPipe / camera ----
   MODEL_COMPLEXITY: 0,
@@ -259,6 +267,12 @@ export const tunables: TunableGroup[] = [
           { value: "ltr", label: "L → R" },
           { value: "rtl", label: "R → L" },
         ],
+      },
+      {
+        key: "WAVE_REQUIRES_OVERFLOW",
+        label: "Wave only when full 滿了才收揮手",
+        kind: "switch",
+        hint: "Off = wave returns the carriage any time, not only at the right margin.",
       },
     ],
   },

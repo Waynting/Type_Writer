@@ -71,7 +71,7 @@ export default function Typewriter() {
         setCamStatus(status);
         setCamLabel(label);
       },
-      shouldAccept: () => engineRef.current?.isOverflow() ?? false,
+      shouldAccept: () => engineRef.current?.canReturnNow() ?? false,
     });
     detectorRef.current = detector;
     engine.setDetector(detector);
