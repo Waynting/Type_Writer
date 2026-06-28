@@ -202,6 +202,27 @@ export class Carriage {
     this.init();
   }
 
+  /**
+   * Serialize the sheet to plain text — one row per line, 由上而下.
+   * 塗銷 (struck) glyphs are omitted so the export reads cleanly, and the
+   * in-progress IME preview (.tw-pending) / caret are naturally excluded
+   * because only committed .tw-char glyphs are collected. Trailing blank
+   * rows (e.g. the empty active line the caret sits on) are trimmed.
+   */
+  serializeText(): string {
+    const lines: string[] = [];
+    for (const lineEl of Array.from(this.els.content.children)) {
+      const glyphs = lineEl.querySelectorAll<HTMLElement>(
+        ".tw-char:not(.tw-char--struck)",
+      );
+      let row = "";
+      for (const g of Array.from(glyphs)) row += g.textContent ?? "";
+      lines.push(row);
+    }
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    return lines.join("\n");
+  }
+
   private scrollCaretIntoView(): void {
     // Keep the strike point visible as the page fills downward.
     this.line.scrollIntoView({ block: "nearest", inline: "nearest" });

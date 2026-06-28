@@ -25,6 +25,7 @@ import { TuningPanel } from "@/components/tuning-panel";
 import { CameraBanner } from "@/components/camera-banner";
 import { DebugHud, type HudData } from "@/components/debug-hud";
 import { HelpButton } from "@/components/help-button";
+import { ExportButton } from "@/components/export-button";
 
 const DOT_CLASS: Record<CamStatus, string> = {
   off: "bg-stone-400",
@@ -329,7 +330,8 @@ export default function Typewriter() {
       <CameraBanner status={camStatus} />
       {config.DEBUG_HUD && hudData ? <DebugHud data={hudData} /> : null}
 
-      {/* bottom-right help (?) → 使用說明 */}
+      {/* bottom-right: 匯出 + help (?) → 使用說明 */}
+      <ExportButton getText={() => engineRef.current?.serializeText() ?? ""} />
       <HelpButton />
     </div>
   );

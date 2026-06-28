@@ -86,8 +86,9 @@ export function HelpButton() {
                 塗銷上一個字 —— 把打錯的字劃掉，不會真的刪除，就像在真的打字機上一樣。
               </Item>
               <Item keys="Tab">段首縮排（兩個全形空格）。</Item>
-              <Item keys="⚙ 右上">調整面板：字體、字級、行距、音量等都能即時調。</Item>
-              <Item keys="● 左下">相機狀態；揮手換行需要開啟相機。</Item>
+              <Item keys="右上">調整面板：字體、字級、行距、音量等都能即時調。</Item>
+              <Item keys="右下">匯出文字：下載 .txt／.md，或複製到剪貼簿。</Item>
+              <Item keys="左下">相機狀態；揮手換行需要開啟相機。</Item>
             </ul>
           </div>
         </div>

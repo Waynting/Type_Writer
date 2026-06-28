@@ -218,6 +218,11 @@ export class TypewriterEngine {
     }
   }
 
+  /** Plain-text serialization of the whole document (for Export 匯出). */
+  serializeText(): string {
+    return this.carriage.serializeText();
+  }
+
   getSnapshot(): EngineSnapshot {
     return {
       state: this.state,

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- cream A4 paper -->
+  <rect x="0.5" y="0.5" width="31" height="31" rx="6" fill="#f7f1e2" stroke="#e0d3b4"/>
+  <!-- T for Typewriter, in typewriter ink -->
+  <rect x="8" y="9" width="12" height="3.2" fill="#2c2317"/>
+  <rect x="12.4" y="9" width="3.2" height="15" fill="#2c2317"/>
+  <!-- the app's signature red strike-point caret -->
+  <rect x="21" y="8" width="3" height="17" rx="1.5" fill="#c0392b"/>
+</svg>
